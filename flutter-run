@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""
+Flutter Multi-Device Runner
+A Python script to run Flutter apps on multiple devices simultaneously with various filtering options.
+"""
+
+import subprocess
+import sys
+import argparse
+import re
+import threading
+import time
+from typing import List, Dict, Optional, Tuple
+from dataclasses import dataclass
+
+
+@dataclass
+class Device:
+    """Represents a Flutter device."""
+    id: str
+    name: str
+    platform: str  # 'android' or 'ios'
+    is_emulator: bool
+    is_wireless: bool
+
+
+def run_command(cmd: List[str], capture_output: bool = True) -> tuple[int, str, str]:
+    """Run a shell command and return exit code, stdout, and stderr."""
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=capture_output,
+            text=True,
+            check=False
+        )
+        return result.returncode, result.stdout, result.stderr
+    except Exception as e:
+        return 1, "", str(e)
+
+
+def get_flutter_devices() -> List[Device]:
+    """Get list of connected Flutter devices."""
+    exit_code, stdout, stderr = run_command(['flutter', 'devices'])
+    
+    if exit_code != 0:
+        print(f"Error running 'flutter devices': {stderr}", file=sys.stderr)
+        return []
+    
+    devices = []
+    
+    for line in stdout.split('\n'):
+        line = line.strip()
+        if not line or line.startswith('No devices') or 'Connected devices' in line:
+            continue
+        
+        # Device header line format:
+        # "Device Name (type) • device-id • platform • additional-info"
+        # Example: "iPhone 15 Pro (mobile) • 12345678-1234-1234-1234-123456789012 • ios • com.apple.CoreSimulator.SimRuntime.iOS-17-0 (simulator)"
+        # Example: "sdk gphone64 arm64 (mobile) • emulator-5554 • android • Android 14 (API 34) (emulator)"
+        
+        if '•' in line:
+            parts = [p.strip() for p in line.split('•')]
+            if len(parts) >= 3:
+                name_part = parts[0]
+                device_id = parts[1]
+                platform_info = ' '.join(parts[2:])  # Join remaining parts
+                
+                # Extract name (remove type in parentheses if present)
+                name = re.sub(r'\s*\([^)]*\)\s*$', '', name_part).strip()
+                
+                # Determine platform
+                platform = 'unknown'
+                platform_lower = platform_info.lower()
+                name_lower = name.lower()
+                
+                if 'ios' in platform_lower or 'iphone' in name_lower or 'ipad' in name_lower:
+                    platform = 'ios'
+                elif 'android' in platform_lower:
+                    platform = 'android'
+                
+                # Check if emulator/simulator
+                is_emulator = (
+                    'simulator' in platform_lower or 
+                    'emulator' in name_lower or 
+                    'emulator' in platform_lower or
+                    device_id.startswith('emulator-')
+                )
+                
+                # Check if wireless (usually indicated in device name or info)
+                is_wireless = 'wireless' in name_lower or 'wireless' in platform_lower
+                
+                if platform != 'unknown':
+                    devices.append(Device(
+                        id=device_id,
+                        name=name,
+                        platform=platform,
+                        is_emulator=is_emulator,
+                        is_wireless=is_wireless
+                    ))
+    
+    return devices
+
+
+def filter_devices(
+    devices: List[Device],
+    android: bool = False,
+    ios: bool = False,
+    emulators_only: bool = False,
+    physical_only: bool = False,
+    all_devices: bool = False
+) -> List[Device]:
+    """Filter devices based on criteria."""
+    filtered = []
+    
+    for device in devices:
+        # Platform filter
+        platform_match = False
+        if android and device.platform == 'android':
+            platform_match = True
+        if ios and device.platform == 'ios':
+            platform_match = True
+        
+        if not platform_match:
+            continue
+        
+        # Skip wireless devices (as per requirements)
+        if device.is_wireless:
+            continue
+        
+        # Device type filter
+        # If -all is specified, include both types (ignore -e and -p)
+        if all_devices:
+            filtered.append(device)
+        elif emulators_only:
+            if device.is_emulator:
+                filtered.append(device)
+        elif physical_only:
+            if not device.is_emulator:
+                filtered.append(device)
+        else:
+            # Default: include both types when no filter specified
+            filtered.append(device)
+    
+    return filtered
+
+
+def run_flutter_on_device(
+    device: Device, 
+    flavor: str = 'debug', 
+    extra_args: List[str] = None,
+    results_dict: Dict = None
+) -> None:
+    """Run Flutter app on a specific device (runs in thread)."""
+    if extra_args is None:
+        extra_args = []
+    if results_dict is None:
+        results_dict = {}
+    
+    print(f"\n{'='*60}")
+    print(f"🚀 Starting on {device.name} ({device.id})")
+    print(f"   Platform: {device.platform.upper()}")
+    print(f"   Type: {'Emulator/Simulator' if device.is_emulator else 'Physical Device'}")
+    print(f"   Flavor: {flavor}")
+    print(f"{'='*60}\n")
+    
+    cmd = ['flutter', 'run', '-d', device.id]
+    
+    # Add flavor
+    if flavor == 'release':
+        cmd.extend(['--release'])
+    elif flavor == 'debug':
+        cmd.extend(['--debug'])
+    
+    # Add any extra arguments
+    if extra_args:
+        cmd.extend(extra_args)
+    
+    process = None
+    try:
+        # Start the process
+        process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            universal_newlines=True
+        )
+        
+        # Stream output with device prefix
+        try:
+            for line in iter(process.stdout.readline, ''):
+                if line:
+                    # Truncate device name for cleaner output
+                    device_label = device.name[:15] if len(device.name) > 15 else device.name
+                    print(f"[{device_label:<15}] {line}", end='', flush=True)
+        except Exception as e:
+            print(f"[{device.name}] Error reading output: {e}", file=sys.stderr)
+        
+        process.wait()
+        success = process.returncode == 0
+        
+        if success:
+            print(f"\n✅ Successfully completed on {device.name}\n")
+        else:
+            print(f"\n❌ Failed on {device.name} (exit code: {process.returncode})\n")
+        
+        results_dict[device.id] = (device, success)
+        
+    except KeyboardInterrupt:
+        print(f"\n⚠️  Interrupted on {device.name}\n")
+        if process:
+            process.terminate()
+        results_dict[device.id] = (device, False)
+    except Exception as e:
+        print(f"\n❌ Error on {device.name}: {e}\n", file=sys.stderr)
+        results_dict[device.id] = (device, False)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description='Run Flutter app on multiple devices with filtering options',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  flutter-run -a -i -e          # Run on iOS simulators and Android emulators (debug)
+  flutter-run -a -i -all         # Run on all iOS and Android devices (debug)
+  flutter-run -a -i -r -all       # Run on all iOS and Android devices (release)
+  flutter-run -a -p               # Run on Android physical devices only (debug)
+  flutter-run -i -e               # Run on iOS simulators only (debug)
+        """
+    )
+    
+    parser.add_argument('-a', '--android', action='store_true',
+                       help='Include Android devices')
+    parser.add_argument('-i', '--ios', action='store_true',
+                       help='Include iOS devices')
+    parser.add_argument('-e', '--emulators', action='store_true',
+                       help='Run only on emulators/simulators')
+    parser.add_argument('-p', '--physical', action='store_true',
+                       help='Run only on physical devices')
+    parser.add_argument('-all', '--all-devices', action='store_true',
+                       dest='all_devices',
+                       help='Include both physical devices and emulators')
+    parser.add_argument('-r', '--release', action='store_true',
+                       help='Use release flavor (default: debug)')
+    parser.add_argument('-d', '--debug', action='store_true',
+                       help='Use debug flavor (default)')
+    parser.add_argument('--extra-args', nargs=argparse.REMAINDER,
+                       help='Extra arguments to pass to flutter run (use after --extra-args)')
+    
+    args = parser.parse_args()
+    
+    # Extract extra args (remove '--extra-args' if present)
+    extra_args = []
+    if args.extra_args:
+        extra_args = [arg for arg in args.extra_args if arg != '--extra-args']
+    
+    # Determine flavor
+    flavor = 'release' if args.release else 'debug'
+    
+    # Validate arguments
+    if not args.android and not args.ios:
+        print("Error: You must specify at least one platform (-a for Android or -i for iOS)", file=sys.stderr)
+        sys.exit(1)
+    
+    if args.emulators and args.physical:
+        print("Error: Cannot use both -e (emulators) and -p (physical) at the same time", file=sys.stderr)
+        sys.exit(1)
+    
+    # Get all devices
+    print("📱 Discovering connected devices...")
+    all_devices = get_flutter_devices()
+    
+    if not all_devices:
+        print("❌ No devices found. Make sure devices are connected and 'flutter devices' works.", file=sys.stderr)
+        sys.exit(1)
+    
+    print(f"Found {len(all_devices)} device(s)")
+    
+    # Filter devices
+    filtered_devices = filter_devices(
+        all_devices,
+        android=args.android,
+        ios=args.ios,
+        emulators_only=args.emulators,
+        physical_only=args.physical,
+        all_devices=args.all_devices
+    )
+    
+    if not filtered_devices:
+        print("❌ No devices match the specified criteria.", file=sys.stderr)
+        sys.exit(1)
+    
+    print(f"\n🎯 Will run on {len(filtered_devices)} device(s):")
+    for device in filtered_devices:
+        device_type = 'Emulator/Simulator' if device.is_emulator else 'Physical Device'
+        print(f"  - {device.name} ({device.platform.upper()}, {device_type})")
+    
+    # Run on each device in parallel
+    print(f"\n🚀 Starting runs with {flavor} flavor...\n")
+    print("Note: All devices will run in parallel. Press Ctrl+C to stop all.\n")
+    
+    # Dictionary to store results from threads
+    results_dict = {}
+    threads = []
+    
+    # Start a thread for each device
+    for device in filtered_devices:
+        thread = threading.Thread(
+            target=run_flutter_on_device,
+            args=(device, flavor, extra_args, results_dict),
+            daemon=False
+        )
+        thread.start()
+        threads.append(thread)
+        # Small delay to avoid overwhelming the system
+        time.sleep(0.5)
+    
+    # Wait for all threads to complete (or until interrupted)
+    try:
+        for thread in threads:
+            thread.join()
+    except KeyboardInterrupt:
+        print("\n\n⚠️  Interrupted by user. Stopping all processes...")
+        # Results will be incomplete, but that's okay
+    
+    # Summary
+    print(f"\n{'='*60}")
+    print("📊 Summary")
+    print(f"{'='*60}")
+    
+    results = list(results_dict.values())
+    successful = sum(1 for _, success in results if success)
+    failed = len(results) - successful
+    
+    for device, success in results:
+        status = "✅" if success else "❌"
+        print(f"{status} {device.name}")
+    
+    if len(results) < len(filtered_devices):
+        print(f"\n⚠️  Some devices did not complete (interrupted or error)")
+    
+    print(f"\nTotal: {len(results)} | Successful: {successful} | Failed: {failed}")
+    
+    # Exit with error if any failed
+    if failed > 0:
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()
+
