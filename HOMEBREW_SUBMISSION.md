@@ -30,17 +30,9 @@ shasum -a 256 <(curl -sL https://github.com/birfincankafein/flutter-run/archive/
 
 Update the `sha256` field in `Formula/flutter-run.rb` with the output.
 
-### 3. Test the Formula Locally
+### 3. Submit to Homebrew Core
 
-```bash
-# Test installation from the formula file
-brew install --build-from-source Formula/flutter-run.rb
-
-# Or test with HEAD (development version)
-brew install --HEAD Formula/flutter-run.rb
-```
-
-### 4. Submit to Homebrew Core
+**Note:** Homebrew requires formulae to be in a tap for local testing. Since we're submitting to Homebrew core (not creating a custom tap), you'll test the formula after adding it to the homebrew-core repository.
 
 1. Fork the [homebrew-core](https://github.com/Homebrew/homebrew-core) repository
 2. Clone your fork:
@@ -56,13 +48,25 @@ brew install --HEAD Formula/flutter-run.rb
    ```bash
    git checkout -b flutter-run
    ```
-5. Commit and push:
+5. Test the formula (now that it's in a proper tap structure):
+   ```bash
+   # Test installation
+   brew install --build-from-source Formula/flutter-run.rb
+   
+   # Test the installed binary
+   flutter-run --help
+   
+   # Run audit checks
+   brew audit flutter-run
+   brew style flutter-run
+   ```
+6. Commit and push:
    ```bash
    git add Formula/flutter-run.rb
    git commit -m "Add flutter-run formula"
    git push origin flutter-run
    ```
-6. Create a Pull Request on the Homebrew core repository
+7. Create a Pull Request on the Homebrew core repository
 
 ## Formula Location
 
@@ -74,6 +78,7 @@ The formula file is located at: `Formula/flutter-run.rb`
 - The formula uses the GitHub archive URL format
 - Make sure the `sha256` is correct before submitting
 - The formula includes a `head` version for development/testing
+- **Important:** You cannot test the formula directly from your repository because Homebrew requires formulae to be in a tap. Test it after copying to the homebrew-core repository structure.
 
 ## Testing Checklist
 
